@@ -1,0 +1,145 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Store struct{
+	pool *pgxpool.Pool
+}
+
+type Job struct{
+	ID int64
+	Type string
+	Payload []byte
+	Status string
+	Attempts int
+	MaxAttempts int
+	LastError string
+}
+
+func New(ctx context.Context, connString string) (*Store, error){
+	pool, err := pgxpool.New(ctx, connString)
+	if err != nil {
+		return nil, err
+
+	}
+	
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+
+	const CreateTableQuery = `
+	CREATE TABLE IF NOT EXISTS jobs (
+		id           BIGSERIAL PRIMARY KEY,
+		type         TEXT NOT NULL,
+		payload      JSONB NOT NULL,
+		status       TEXT NOT NULL DEFAULT 'pending',
+		attempts     INT NOT NULL DEFAULT 0,
+		max_attempts INT NOT NULL DEFAULT 3,
+		run_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		last_error   TEXT NOT NULL DEFAULT '',
+		created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
+	
+	CREATE INDEX IF NOT EXISTS idx_jobs_pending
+    ON jobs (status, run_at)
+    WHERE status = 'pending';`
+
+	if _, err := pool.Exec(ctx, CreateTableQuery); err != nil{
+		pool.Close()
+		return nil, fmt.Errorf("failed to create table: %w", err)
+	}
+	return &Store{pool: pool}, nil
+}
+
+func(s *Store) Close(){
+	s.pool.Close()
+}
+
+func(s *Store) Enqueue(ctx context.Context, jobType string, payload []byte) (int64, error){
+	const query = `
+		INSERT INTO jobs (type, payload)
+		VALUES ($1, $2)
+		RETURNING id;
+	`
+
+	var id int64
+	if err := s.pool.QueryRow(ctx, query, jobType, payload).Scan(&id); err != nil{
+		return 0, fmt.Errorf("failed to enqueue job: %w", err)
+	}
+	return id, nil
+}
+
+func(s *Store) ClaimNextJob(ctx context.Context) (*Job, error){
+	const query = `
+		UPDATE jobs
+		SET status = 'running',
+			attempts = attempts + 1,
+			updated_at = NOW()
+		WHERE id = (
+			SELECT id FROM jobs
+			WHERE status = 'pending' AND run_at <= NOW()
+			ORDER BY run_at ASC, id ASC
+			LIMIT 1
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, type, payload, status, attempts, max_attempts, last_error;
+	`
+
+	var j Job
+	err := s.pool.QueryRow(ctx, query).Scan(
+		&j.ID, &j.Type, &j.Payload, &j.Status, &j.Attempts, &j.MaxAttempts, &j.LastError)
+	
+	if err != nil{
+		if errors.Is(err, pgx.ErrNoRows){
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to claim job: %w", err)
+	}
+
+	return &j, nil
+}
+
+func(s *Store) MarkDone(ctx context.Context, id int64) error{
+	const query = `
+		UPDATE jobs
+		SET status = 'done',
+			updated_at = NOW()
+		WHERE id = $1;
+	`
+
+	_, err := s.pool.Exec(ctx, query, id)
+	return err
+}
+
+func (s *Store) MarkFailed(ctx context.Context, id int64, errMsg string, backoff time.Duration) error{
+	const query = `
+		UPDATE jobs
+		SET status = CASE
+				WHEN attempts >= max_attempts THEN 'dead'
+				ELSE 'pending'
+			END,
+			run_at = CASE
+				WHEN attempts >= max_attempts THEN run_at
+				ELSE NOW() + $3::interval
+			END,
+			last_error = $2,
+			updated_at = NOW()
+		WHERE id = $1;
+	`
+
+	_, err := s.pool.Exec(ctx, query, id, errMsg, backoff.String())
+	if err != nil{
+		return fmt.Errorf("failed to mark job %d: %w", id, err)
+	}
+	return nil
+}
