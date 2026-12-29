@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/gowtham-sekar/job-queue/internal/store"
 )
@@ -52,4 +53,29 @@ func(h *Handler) Enqueue(w http.ResponseWriter, r *http.Request){
 		"id" : id,
 		"status" : "pending",
 	})
+}
+
+func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request){
+	idStr := r.PathValue("id")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil{
+		http.Error(w, "Invalid job id", http.StatusBadRequest)
+		return
+	}
+
+	job, err := h.store.GetJobByID(r.Context(), id)
+	if err != nil{
+		log.Printf("get job %d error %v", id, err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if job == nil{
+		http.Error(w,"job not found", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(job); err != nil{
+		log.Printf("encode job %d error: %v", id, err)
+	}
 }

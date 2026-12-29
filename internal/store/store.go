@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -15,13 +16,13 @@ type Store struct{
 }
 
 type Job struct{
-	ID int64
-	Type string
-	Payload []byte
-	Status string
-	Attempts int
-	MaxAttempts int
-	LastError string
+	ID          int64           `json:"id"`
+	Type        string          `json:"type"`
+	Payload     json.RawMessage `json:"payload"`
+	Status      string          `json:"status"`
+	Attempts    int             `json:"attempts"`
+	MaxAttempts int             `json:"max_attempts"`
+	LastError   string          `json:"last_error"`
 }
 
 func New(ctx context.Context, connString string) (*Store, error){
@@ -142,4 +143,31 @@ func (s *Store) MarkFailed(ctx context.Context, id int64, errMsg string, backoff
 		return fmt.Errorf("failed to mark job %d: %w", id, err)
 	}
 	return nil
+}
+
+func(s *Store) GetJobByID(ctx context.Context, id int64) (*Job, error){
+	const query = `
+		SELECT id, type, payload, status, attempts, max_attempts, last_error
+		FROM jobs
+		WHERE id = $1;
+	`
+	var j Job
+	err := s.pool.QueryRow(ctx, query, id).Scan(
+		&j.ID,
+		&j.Type,
+		&j.Payload,
+		&j.Status,
+		&j.Attempts,
+		&j.MaxAttempts,
+		&j.LastError,
+	)
+
+	if err != nil{
+		if errors.Is(err, pgx.ErrNoRows){
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get job %d: %w", j.ID, err)
+	}
+
+	return &j, nil
 }
