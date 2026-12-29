@@ -61,6 +61,12 @@ func main() {
 			w.Start(ctx)
 		}()
 	}
+
+	wg.Add(1)
+	go func ()  {
+		defer wg.Done()
+		worker.RunReaper(ctx, s, 30*time.Second, 5*time.Minute)
+	}()
 	
 
 	go func(){

@@ -224,3 +224,19 @@ func(s *Store) ListJobs(ctx context.Context, status string, limit int) ([]Job, e
 	return jobs, nil
 	
 }
+
+func(s *Store) ReapStruckJobs(ctx context.Context, timeout time.Duration) (int64, error){
+	const query = `
+		UPDATE jobs
+		SET status = 'pending',
+			updated_at = NOW(),
+			last_error = 'reaped after worker timeout'
+		WHERE status = 'running'
+			AND updated_at < NOW() -$1::interval;
+	`
+	tag, err := s.pool.Exec(ctx, query, timeout.String())
+	if err != nil{
+		return 0, fmt.Errorf("failed to reap struck jobs: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
