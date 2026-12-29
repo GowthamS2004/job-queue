@@ -79,3 +79,19 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request){
 		log.Printf("encode job %d error: %v", id, err)
 	}
 }
+
+func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request){
+	status := r.URL.Query().Get("status")
+
+	jobs, err := h.store.ListJobs(r.Context(), status, 50)
+	if err != nil{
+		log.Printf("list jobs error: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(jobs); err != nil{
+		log.Printf("encode jobs error: %v", err)
+	}
+}

@@ -37,6 +37,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /jobs", h.Enqueue)
 	mux.HandleFunc("GET /jobs/{id}", h.GetJob)
+	mux.HandleFunc("GET /jobs", h.ListJobs)
 
 	srv := &http.Server{
 		Addr: ":8080",

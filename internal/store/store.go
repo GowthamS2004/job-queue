@@ -171,3 +171,56 @@ func(s *Store) GetJobByID(ctx context.Context, id int64) (*Job, error){
 
 	return &j, nil
 }
+
+func(s *Store) ListJobs(ctx context.Context, status string, limit int) ([]Job, error){
+	var (
+		rows pgx.Rows
+		err error
+	)
+
+	if status != ""{
+		rows, err = s.pool.Query(ctx, `
+			SELECT id, type, payload, status, attempts, max_attempts, last_error
+			FROM jobs
+			WHERE status = $1
+			ORDER BY id DESC
+			LIMIT $2;
+		`, status, limit)
+	} else{
+		rows, err = s.pool.Query(ctx, `
+			SELECT id, type, payload, status, attempts, max_attempts, last_error
+			FROM jobs
+			ORDER BY id DESC
+			LIMIT $1;
+		`,limit)
+	}
+
+	if err != nil{
+		return nil, fmt.Errorf("failed to list jobs: %w", err)
+	}
+	defer rows.Close()
+
+	jobs := make([]Job, 0)
+	for rows.Next(){
+		var j Job
+		if err := rows.Scan(
+			&j.ID,
+			&j.Type,
+			&j.Payload,
+			&j.Status,
+			&j.Attempts,
+			&j.MaxAttempts,
+			&j.LastError,
+		); err != nil{
+			return nil, fmt.Errorf("failed to scan job: %w", err)
+		}
+		jobs = append(jobs, j)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("row iteration error: %w", err)
+	}
+
+	return jobs, nil
+	
+}
